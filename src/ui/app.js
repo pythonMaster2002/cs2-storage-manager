@@ -183,7 +183,19 @@ async function login(body) {
 	catch (e) { showView('loginView'); showLoginError(e.message); toast(e.message, 'bad'); }
 }
 
-function showLoginError(text) { $('loginError').textContent = text; $('loginError').classList.remove('hidden'); }
+function showLoginError(text, pending) {
+	$('loginError').textContent = text; $('loginError').classList.remove('hidden');
+	// На аккаунте запущена игра: можно забрать «игровой» сеанс — та игра закроется (только по явному нажатию)
+	if (pending && pending.forceLogin) {
+		const b = document.createElement('button');
+		b.className = 'btn ghost small login-force'; b.textContent = t('login_force');
+		b.onclick = async () => {
+			const r = await miniConfirm({ icon: ICON_Q, warn: true, title: t('login_force'), text: t('login_force_text'), ok: t('login_force_ok') });
+			if (r.ok) login({ mode: 'saved', login: pending.forceLogin, forcePlay: true });
+		};
+		$('loginError').append(document.createElement('br'), b);
+	}
+}
 
 function loginFromForm() {
 	const proxy = $('proxy').value.trim() || null;
@@ -288,7 +300,7 @@ function renderLoginFlow(pending, hasAccounts) {
 			// (ответ опроса, ушедшего до запроса нового кода, может принести ошибку прошлого — её пропускаем)
 			else if (pending.status === 'error' && (ui.qr.state === 'shown' || (ui.qr.state === 'loading' && Date.now() - ui.qr.since > 2000))) { ui.qr.state = 'expired'; ui.qr.error = pending.error; }
 		} else {
-			if (pending && pending.error) showLoginError(pending.error);
+			if (pending && pending.error) showLoginError(pending.error, pending);
 			if (pending && pending.needsRelogin && pending.login) prefillRelogin(pending.login);
 			// QR пропал без ошибки (например, вход другим способом отменил его) — выпускаем новый
 			if (['shown', 'loading'].includes(ui.qr.state) && !pending && Date.now() - ui.qr.since > 4000) ui.qr.state = 'idle';
@@ -765,6 +777,7 @@ function storeCard(i) {
 	return `
 		<div class="store-card ${i.buyable ? '' : 'disabled'} ${q ? 'in-cart' : ''}" data-card="${i.def ?? ''}">
 			${i.buyable ? `<button class="star ${fav ? 'on' : ''}" data-fav="${i.def}" title="${esc(t('favorites'))}">${STAR}</button>` : ''}
+			${i.buyable ? `<button class="cart-x" data-uncart="${i.def}" title="${esc(t('cart_remove'))}" aria-label="${esc(t('cart_remove'))}">×</button>` : ''}
 			<div class="store-thumb">${i.image ? `<img src="${esc(i.image)}" alt="" loading="lazy">` : ''}</div>
 			<div class="store-name" title="${esc(i.name)}">${esc(i.name)}</div>
 			<div class="store-foot">
@@ -1067,9 +1080,9 @@ async function launchInspect(link) {
 }
 
 // ============================================================ оформление покупки
-// Каждая позиция корзины — отдельная транзакция Steam: заказ в GC → Steam присылает счёт →
-// пользователь подтверждает (или сразу, если включена «Быстрая покупка») → оплата и выдача предметов.
-// До подтверждения деньги не списываются.
+// Каждая ШТУКА — отдельная транзакция Steam (заказ сразу на несколько штук магазин CS2 сейчас не принимает):
+// заказ на 1 шт в GC → Steam присылает счёт → оплата и выдача. Подтверждение — один раз на позицию (на всю сумму);
+// если Steam выставит за следующую штуку другую цену — остановимся и спросим снова. До подтверждения деньги не списываются.
 const ICON_OK = '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_ERR = '<svg viewBox="0 0 24 24"><path d="M12 7v6M12 16.5v.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>';
 
@@ -1091,6 +1104,7 @@ function renderCoLines() {
 	const cur = co.currency || (ui.store && ui.store.currency) || '';
 	$('coLines').innerHTML = co.lines.map((l, i) => `
 		<div class="co-line ${l.status === 'done' ? 'done' : ''} ${i === co.idx && l.status !== 'done' ? 'current' : ''}">
+			${i > co.idx && l.status === 'wait' ? `<button class="cart-x co-x" data-co-remove="${i}" title="${esc(t('cart_remove'))}" aria-label="${esc(t('cart_remove'))}">×</button>` : ''}
 			${l.image ? `<img src="${esc(l.image)}" alt="">` : '<span class="ph"></span>'}
 			<div>
 				<div class="nm">${esc(l.name)}</div>
@@ -1104,19 +1118,30 @@ function renderCoLines() {
 		</div>`).join('');
 }
 
+// Крестик у ещё не начатой позиции оформления — убрать её из заказа и из корзины
+$('coLines').addEventListener('click', e => {
+	const b = e.target.closest('[data-co-remove]'); if (!b || !ui.co) return;
+	const i = Number(b.dataset.coRemove), line = ui.co.lines[i];
+	if (!line || i <= ui.co.idx || line.status !== 'wait') return;
+	ui.co.lines.splice(i, 1);
+	delete ui.cart[line.def];
+	renderCoLines();
+});
 function coShow(html) { $('coBody').innerHTML = html; }
 function coLoading(text) { coShow(`<div class="co-state"><div class="spinner big"></div><div class="muted">${esc(text)}</div></div>`); }
 
 // Окно подтверждения со счётом, который прислал сам Steam (сумма и количество — из ClientMicroTxnAuthRequest).
-function coAskAuthorize(order, line) {
+function coAskAuthorize(order, line, qty = 1) {
+	const total = Math.round(order.total * qty * 100) / 100;
 	coShow(`
 		<div class="co-title">COUNTER-STRIKE 2</div>
 		<div class="muted">${esc(t('authorize_text'))}</div>
 		<table class="co-table">
 			<thead><tr><th style="width:70px">${esc(t('col_qty'))}</th><th>${esc(t('col_name'))}</th><th class="num">${esc(t('col_price'))}</th></tr></thead>
-			<tbody><tr><td>${order.count}</td><td><span class="co-item">${line.image ? `<img src="${esc(line.image)}" alt="">` : ''}${esc(order.name)}</span></td><td class="num">${money(order.total)} ${esc(order.currency)}</td></tr></tbody>
+			<tbody><tr><td>${qty}</td><td><span class="co-item">${line.image ? `<img src="${esc(line.image)}" alt="">` : ''}${esc(order.name)}</span></td><td class="num">${money(total)} ${esc(order.currency)}</td></tr></tbody>
 		</table>
-		<div class="co-total"><span class="muted">${esc(t('total'))}</span><b>${money(order.total)} ${esc(order.currency)}</b></div>
+		<div class="co-total"><span class="muted">${esc(t('total'))}</span><b>${money(total)} ${esc(order.currency)}</b></div>
+		${qty > 1 ? `<div class="co-note">${esc(t('co_per_unit', { n: qty, unit: `${money(order.total)} ${order.currency}` }))}</div>` : ''}
 		${order.refundable ? `<div class="co-note">${esc(t('refund_note'))}</div>` : ''}
 		<div class="co-actions">
 			<button class="btn ghost" id="coCancel">${esc(t('cancel'))}</button>
@@ -1128,7 +1153,7 @@ function coAskAuthorize(order, line) {
 		ui.co.answer = ok => { ui.co.answer = null; resolve(ok); };
 		$('coCancel').onclick = () => ui.co.answer && ui.co.answer(false);
 		$('coAuthorize').onclick = async () => {
-			const r = await miniConfirm({ icon: ICON_WALLET, title: t('pay_confirm_title'), text: t('pay_confirm_text', { total: `${money(order.total)} ${order.currency}` }), ok: t('pay_confirm_btn') });
+			const r = await miniConfirm({ icon: ICON_WALLET, title: t('pay_confirm_title'), text: t('pay_confirm_text', { total: `${money(total)} ${order.currency}` }), ok: t('pay_confirm_btn') });
 			if (r.ok && ui.co && ui.co.answer) ui.co.answer(true);
 		};
 	});
@@ -1158,27 +1183,32 @@ async function runCheckout() {
 			if (line.status === 'done') continue;
 			line.status = 'current';
 			renderCoLines();
-			coLoading(t('buy_preparing'));
-			let order;
-			try { order = await api('/api/store/init', { account: co.account, def: line.def, count: line.qty - line.bought }); }
-			catch (e) { return coFail(line, e.message, false); }
-			co.currency = order.currency;
-			if (order.balance != null) $('coBalance').textContent = `(${walletText({ balance: order.balance, currency: order.currency })})`;
-			co.busy = false;
-			const ok = await coAskAuthorize(order, line);
-			co.busy = true;
-			if (!ok) {
-				api('/api/store/cancel', { account: co.account }).catch(() => {});
-				line.status = 'wait';
-				co.busy = false;
-				renderCoLines();
-				return coFinish('bad', t('checkout_cancelled'), [{ label: t('close'), primary: true, run: closeCheckout }]);
+			let approved = null;   // цена за 1 шт, на которую пользователь дал согласие
+			while (line.bought < line.qty) {
+				coLoading(line.qty > 1 ? t('co_unit_step', { i: line.bought + 1, n: line.qty }) : t('buy_preparing'));
+				let order;
+				try { order = await api('/api/store/init', { account: co.account, def: line.def, count: 1 }); }
+				catch (e) { return coFail(line, e.message, false); }
+				co.currency = order.currency;
+				if (order.balance != null) $('coBalance').textContent = `(${walletText({ balance: order.balance, currency: order.currency })})`;
+				if (approved == null || Math.abs(order.total - approved) > 0.0001) {
+					co.busy = false;
+					const ok = await coAskAuthorize(order, line, line.qty - line.bought);
+					co.busy = true;
+					if (!ok) {
+						api('/api/store/cancel', { account: co.account }).catch(() => {});
+						line.status = line.bought ? 'current' : 'wait';
+						co.busy = false;
+						renderCoLines();
+						return coFinish('bad', t('checkout_cancelled'), [{ label: t('close'), primary: true, run: closeCheckout }]);
+					}
+					approved = order.total;
+				}
+				coLoading(line.qty > 1 ? t('co_unit_pay', { i: line.bought + 1, n: line.qty }) : t('paying'));
+				try { await api('/api/store/confirm', { account: co.account, txnId: order.txnId }); }
+				catch (e) { return coFail(line, e.message, order.txnId); }
+				coUnitDone(line);
 			}
-			coLoading(t('paying'));
-			try {
-				const r = await api('/api/store/confirm', { account: co.account, txnId: order.txnId });
-				coLineDone(line);
-			} catch (e) { return coFail(line, e.message, order.txnId); }
 		}
 		co.busy = false;
 		renderCoLines();
@@ -1187,10 +1217,11 @@ async function runCheckout() {
 	} finally { co.busy = false; }
 }
 
-function coLineDone(line) {
-	line.bought = line.qty;
-	line.status = 'done';
-	delete ui.cart[line.def];  // позиция оплачена целиком (Steam списал за всё количество)
+// Оплачена ещё одна штука: счётчики позиции и корзина (в ней остаётся только неоплаченное)
+function coUnitDone(line) {
+	line.bought = Math.min(line.qty, line.bought + 1);
+	if (line.bought >= line.qty) { line.status = 'done'; delete ui.cart[line.def]; }
+	else if (ui.cart[line.def]) ui.cart[line.def] = line.qty - line.bought;
 	renderCoLines();
 }
 
@@ -1205,8 +1236,8 @@ function coFail(line, message, txnId) {
 		actions.push({ label: t('checkout_check'), primary: true, run: async () => {
 			coLoading(t('paying'));
 			try {
-				const r = await api('/api/store/finalize', { account: co.account, txnId });
-				coLineDone(line); co.idx++; runCheckout();
+				await api('/api/store/finalize', { account: co.account, txnId });
+				coUnitDone(line); runCheckout();   // продолжаем с оставшихся штук
 			} catch (e) { coFail(line, e.message, txnId); }
 		} });
 	} else {
@@ -1400,6 +1431,8 @@ $('storeSearch').addEventListener('input', renderStore);
 $('storeGrid').addEventListener('click', e => {
 	const fav = e.target.closest('[data-fav]');
 	if (fav) return toggleFavorite(Number(fav.dataset.fav));
+	const x = e.target.closest('[data-uncart]');
+	if (x) return setCartQty(Number(x.dataset.uncart), 0);   // крестик — убрать товар из корзины целиком
 	const step = e.target.closest('[data-step]');
 	if (step) { const def = Number(step.closest('[data-q]').dataset.q); setCartQty(def, (ui.cart[def] || 0) + Number(step.dataset.step)); }
 });
@@ -2371,10 +2404,22 @@ function renderTradeDetail() {
 		<div class="td-actions">${actions}</div>`;
 }
 
+// Полоса загрузки трейдов: total — заполняется (n из total), без total — «бегущая» (ждём ответа Steam)
+const progBar = (text, done, total) => `<div class="tprog-t"><span>${esc(text)}</span>${total ? `<b>${fmt(done)} / ${fmt(total)}</b>` : ''}</div>
+	<div class="tprog-bar ${total ? '' : 'ind'}"><i style="${total ? `width:${Math.max(3, done / total * 100)}%` : ''}"></i></div>`;
+function tradeProg(text, done, total) {
+	const el = $('tradeProgress');
+	el.innerHTML = progBar(text, done, total); el.classList.remove('hidden');
+}
+const tradeProgHide = () => $('tradeProgress').classList.add('hidden');
+
 async function tradeAction(action) {
 	const o = (ui.trades || []).find(x => x.id === ui.tradeSel); if (!o) return;
 	if (action === 'accept' && o.give.length && !(await miniConfirm({ warn: true, text: t('trade_accept_confirm', { n: o.give.length }) })).ok) return;
-	$('tradeDetail').querySelectorAll('[data-tact]').forEach(b => { b.disabled = true; });
+	// вместо кнопок — полоса загрузки: принятие с подтверждением через maFile занимает несколько секунд
+	const acts = $('tradeDetail').querySelector('.td-actions');
+	const guard = action === 'accept' && (activeAccount() || {}).canConfirm;
+	if (acts) acts.innerHTML = `<div class="tprog inline">${progBar(t(action === 'accept' ? (guard ? 'trade_accepting_guard' : 'trade_accepting') : 'trade_declining'))}</div>`;
 	try {
 		const r = await apiPost('/api/trades/action', { id: o.id, action, partner: o.partner });
 		toast(r.needsConfirmation ? t('trade_need_confirm') : t('trade_done_' + action), r.needsConfirmation ? '' : 'good');
@@ -2607,9 +2652,25 @@ $('giftToggle').addEventListener('change', async e => {
 	try { ui.settings = await api('/api/settings', { autoAcceptGifts: e.target.checked }); toast(t(e.target.checked ? 'gift_on' : 'gift_off'), 'good'); }
 	catch (err) { toast(err.message, 'bad'); }
 });
+// «Принять подарки сейчас»: по одному, с прогрессом «принято N из M»
 $('giftsNow').addEventListener('click', async () => {
-	try { const r = await apiPost('/api/trades/gifts'); toast(t('gift_accepted', { n: r.accepted }), 'good'); loadTrades(); }
-	catch (e) { toast(e.message, 'bad'); }
+	const btn = $('giftsNow'); if (btn.disabled) return;
+	btn.disabled = true;
+	tradeProg(t('gifts_loading'));
+	let ok = 0, failed = 0;
+	try {
+		const offers = await apiGet('/api/trades');
+		const gifts = offers.filter(o => isGift(o) && o.state === 'active' && !o.escrowEnd);
+		for (let i = 0; i < gifts.length; i++) {
+			tradeProg(t('gifts_accepting'), i, gifts.length);
+			try { await apiPost('/api/trades/action', { id: gifts[i].id, action: 'accept', partner: gifts[i].partner }); ok++; }
+			catch (e) { failed++; }
+		}
+		if (gifts.length) { tradeProg(t('gifts_accepting'), gifts.length, gifts.length); await new Promise(r => setTimeout(r, 400)); }
+		toast(t('gift_accepted', { n: ok }) + (failed ? ' · ' + t('gifts_failed', { n: failed }) : ''), failed && !ok ? 'bad' : 'good');
+		loadTrades();
+	} catch (e) { toast(e.message, 'bad'); }
+	finally { tradeProgHide(); btn.disabled = false; }
 });
 $('marketRefresh').addEventListener('click', () => { ui.history = null; ui.sell = null; loadMarket(); });
 $('marketTabs').addEventListener('click', e => { const b = e.target.closest('[data-mtab]'); if (b) { ui.mtab = b.dataset.mtab; renderMarket(); } });

@@ -1,11 +1,16 @@
-## Caskit 1.1.1 — faster market history import, SIH import, sortable portfolio
+## Caskit 1.1.2 — trade-ups and storage unit renaming fixed after the CS2 update
 
-**Download:** `Caskit-Setup-1.1.1.exe` (Windows, recommended), `Caskit-1.1.1-portable.exe` (no install), `.dmg` for macOS (arm64 = Apple Silicon, x64 = Intel), `.AppImage` / `.deb` for Linux.
+**Download:** `Caskit-Setup-1.1.2.exe` (Windows, recommended), `Caskit-1.1.2-portable.exe` (no install), `.dmg` for macOS (arm64 = Apple Silicon, x64 = Intel), `.AppImage` / `.deb` for Linux.
 
-**What's new**
-- **Market history import no longer gets stuck** on large histories (~1000+ trades): pages of 500 instead of 100, the request pace adapts to Steam's rate limit by itself (speeds up while Steam answers, backs off on 429), failed pages are retried instead of stopping the import.
-- **Import from SIH** (Steam Inventory Helper → export market history to CSV): just load the file in Portfolio → CSV. Large files are accepted (the old “file too large” error is gone); currency is taken from the price, any date format works; trades already in your portfolio are skipped, so the same file or a file overlapping the Steam import can be loaded again safely.
-- **Sortable portfolio**: click any column — quantity, average buy price, price now, value, unrealized and realized profit — to sort; click again to reverse. The choice is remembered.
+**Fixed**
+- **Trade-up contracts and renaming storage units work again.** Since the CS2 update on October 8 the Game Coordinator ignores the old message format these actions used, so they silently did nothing; Caskit now sends them in the new format.
+- **Store purchases of 2+ items.** The CS2 store no longer accepts one order for several items, so each item is now bought as its own order. You confirm once per item (with the full total); if Steam's price changes along the way, Caskit stops and asks again.
+- **“A game is running on this account”.** Steam lets an account play in only one place (any game, not only CS2). Caskit now says so clearly, and for saved sign-ins offers **Sign in anyway**, which closes the other game session after a warning.
+
+**New**
+- Remove an item from the cart with the × on its card (or from the checkout before its turn).
+- A progress bar when accepting a trade and when accepting all gifts (N of M).
+- Clearer Russian/Ukrainian titles after a transfer.
 
 **First launch:** the builds are not code-signed yet. Windows may show “Windows protected your PC” → **More info → Run anyway**. macOS: right-click the app → **Open**.
 
@@ -13,6 +18,7 @@
 
 ### По-русски
 
-- **Импорт истории Торговой площадки больше не застревает** на больших историях: страницы по 500, темп запросов сам подстраивается под лимит Steam (ускоряется, пока Steam отвечает, и притормаживает на 429), сбойные страницы перезапрашиваются, а не обрывают импорт.
-- **Импорт из SIH** (экспорт истории ТП в CSV): просто загрузите файл в «Портфель» → CSV. Большие файлы принимаются, валюта берётся из цены, даты — в любом формате; сделки, которые уже есть в портфеле, пропускаются.
-- **Сортировка портфеля** по любой колонке: клик — сортировка, второй клик — в обратную сторону.
+- **Снова работают контракты и переименование ящиков.** После обновления CS2 от 8 октября игровой координатор перестал принимать старый формат этих команд, и они просто ничего не делали. Теперь Caskit отправляет их в новом формате.
+- **Покупка в магазине по 2+ штуки.** Магазин CS2 больше не принимает один заказ на несколько штук, поэтому каждая штука оформляется отдельным заказом. Подтверждение одно на позицию; если цена изменится — Caskit остановится и спросит снова.
+- **«На аккаунте запущена игра».** Steam разрешает играть только в одном месте (в любую игру, не только CS2). Теперь это понятно написано, а для сохранённых аккаунтов есть кнопка «Войти всё равно» (с предупреждением: та игра закроется).
+- Крестик «убрать из корзины», полоса загрузки при принятии трейдов и подарков, новые заголовки после перекладки.

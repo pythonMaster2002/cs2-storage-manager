@@ -266,6 +266,7 @@ function start({ dataDir, secretBox, exportDir }) {
 			qr: p.status === 'qr' && p.qrUrl ? await qrImage(p.qrUrl) : null,
 			qrLeft: p.status === 'qr' && p.qrExpires ? Math.max(0, Math.round((p.qrExpires - Date.now()) / 1000)) : null,
 			qrScanned: p.status === 'qr' ? Boolean(p.qrScanned) : false,
+			playBlocked: Boolean(p.playBlocked), forceLogin: p.playBlocked && p.canForce && p.login ? p.login : null,
 		} : null;
 		return { accounts, pending, log: mgr.logLines.slice(-25), alerts: mgr.guard ? mgr.guard.alerts.slice(-10) : [] };
 	}));
@@ -280,12 +281,12 @@ function start({ dataDir, secretBox, exportDir }) {
 	}));
 
 	app.post('/api/login', handle(req => {
-		const { mode, login, password, maFile, proxy, remember } = req.body;
+		const { mode, login, password, maFile, proxy, remember, forcePlay } = req.body;
 		// QR на экране входа висит «в фоне» — любой другой вход (или новый QR) просто заменяет его.
 		if (mgr.pending && mgr.pending.status === 'qr') { mgr.pending.logout(); mgr.pending = null; }
 		if (mgr.pending && ['connecting', 'guard', 'qr'].includes(mgr.pending.status)) throw new Error('дождитесь завершения текущего входа');
 		const session = mgr.pending = mgr.newSession();
-		session.start({ mode, login: login && login.trim(), password, maFile, proxy: proxy ? proxy.trim() : proxy, remember })
+		session.start({ mode, login: login && login.trim(), password, maFile, proxy: proxy ? proxy.trim() : proxy, remember, forcePlay: Boolean(forcePlay) })
 			.then(() => {
 				mgr.promote(session); mgr.history({ login: session.login, action: 'login' });
 				// «Применять правила после входа»: даём инвентарю догрузиться и раскладываем.

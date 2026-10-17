@@ -12,6 +12,7 @@ const SteamTotp = require('steam-totp');
 const GlobalOffensive = require('globaloffensive');
 
 const catalog = require('./catalog');
+const gcmsg = require('./gcmsg');
 
 const CASKET = 1201;
 const CASKET_CAPACITY = 1000;
@@ -201,7 +202,8 @@ class CasketSession extends EventEmitter {
 	}
 
 	// mode: 'saved' | 'creds' | 'qr' | 'mafile'. maFile: parsed JSON (for 'mafile').
-	async start({ mode, login, password, maFile, proxy, remember = true }) {
+	// forcePlay — забрать «игровой» сеанс у клиента Steam, где запущена игра (та игра закроется): только по явной кнопке
+	async start({ mode, login, password, maFile, proxy, remember = true, forcePlay = false }) {
 		if (['connecting', 'guard', 'qr', 'online'].includes(this.status)) throw new Error('сначала выйдите из аккаунта или дождитесь входа');
 		this.status = 'connecting';
 		this.error = null;
@@ -277,7 +279,16 @@ class CasketSession extends EventEmitter {
 			// «Вошли в игру на другом устройстве»: Steam не даст запустить CS2 второй раз —
 			// подключение к Game Coordinator не состоится. Ловим это отдельно и сообщаем понятно.
 			let playBlocked = false;
-			user.on('playingState', blocked => { playBlocked = Boolean(blocked); });
+			let kicked = false;
+			user.on('playingState', blocked => {
+				playBlocked = Boolean(blocked);
+				// «Войти всё равно»: Steam сообщает о чужом игровом сеансе уже после входа — тогда явно забираем его
+				// (игра на другом клиенте закроется) и снова «запускаем» CS2
+				if (playBlocked && forcePlay && !kicked) {
+					kicked = true;
+					user.kickPlayingSession().then(() => user.gamesPlayed([730])).catch(e => this.emit('log', `не удалось забрать игровой сеанс: ${e.message}`));
+				}
+			});
 
 			let autoCodeUsed = false;
 			user.on('steamGuard', (domain, callback, lastCodeWrong) => {
@@ -333,19 +344,22 @@ class CasketSession extends EventEmitter {
 				});
 			}
 			user.setPersona(SteamUser.EPersonaState.Offline);
-			user.gamesPlayed([730]);
+			this.playBlocked = false;
+			user.gamesPlayed([730], Boolean(forcePlay));
 			// Ждём Game Coordinator; если игра заблокирована (аккаунт уже в CS2) — сразу понятная ошибка.
 			await new Promise((resolve, reject) => {
 				let timer, iv;
 				const finish = (fn, arg) => { clearTimeout(timer); clearInterval(iv); this.csgo.off('connectedToGC', onGC); this._loginReject = null; fn(arg); };
 				const onGC = () => finish(resolve);
-				const fail = () => finish(reject, new Error(playBlocked
-					? 'этот аккаунт уже запущен в CS2 на другом устройстве — закройте там игру и попробуйте снова'
-					: 'не удалось подключиться к серверам CS2 — попробуйте ещё раз'));
+				// Steam даёт аккаунту «играть» только в одном месте — в ЛЮБУЮ игру, не только в CS2
+				const fail = () => { if (playBlocked) { this.playBlocked = true; this.canForce = Boolean(remembered); }
+					finish(reject, new Error(playBlocked
+					? 'на этом аккаунте в Steam сейчас запущена игра. Steam разрешает аккаунту играть только в одном месте — закройте игру (любую, не только CS2) и войдите снова'
+					: 'не удалось подключиться к серверам CS2 — попробуйте ещё раз')); };
 				this.csgo.once('connectedToGC', onGC);
 				this._loginReject = () => finish(reject, new Error('вход отменён'));
 				timer = setTimeout(fail, 45000);
-				iv = setInterval(() => { if (playBlocked) fail(); }, 500);
+				iv = setInterval(() => { if (playBlocked && !forcePlay) fail(); }, 500);   // с forcePlay — ждём, пока сеанс освободится
 			});
 			this.status = 'online';
 			this.needsRelogin = false;
@@ -921,7 +935,7 @@ class CasketSession extends EventEmitter {
 			return { ...r, prices: { currency: pr.currency, source: pr.source, cost, value, profit: cost != null && value != null ? value - cost : null } };
 		};
 		const before = new Set(this.csgo.inventory.map(i => String(i.id)));
-		this.csgo.craft(items.map(i => i.id), recipe);
+		gcmsg.craft(this, items.map(i => i.id), recipe);   // новый protobuf-формат (старый двоичный GC игнорирует с 08.10.2026)
 		// GC расходует 10 предметов и выдаёт 1 новый — ждём его появления в инвентаре.
 		const fresh = await new Promise(resolve => {
 			const deadline = Date.now() + 20000;
@@ -1106,9 +1120,9 @@ class CasketSession extends EventEmitter {
 	async nameCasket(casketId, name) {
 		this.ensureOnline();
 		const ack = waitFor(this.csgo, 'itemCustomizationNotification', 15000, 'ответ на переименование');
-		this.csgo.nameItem(0, casketId, name);
+		gcmsg.nameItem(this, casketId, name);   // новый protobuf-формат (см. gcmsg.js)
 		await ack;
-		await sleep(1500);  // the renamed casket arrives as a new item with a new id
+		await sleep(1500);  // даём инвентарю обновиться (id ящика при переименовании теперь не меняется)
 	}
 
 	// ---------------------------------------------------------------- магазин CS2 (микротранзакция Steam)
@@ -1157,7 +1171,7 @@ function humanError(e) {
 		AccountLoginDeniedThrottle: 'слишком много попыток входа — подождите',
 		InvalidLoginAuthCode: 'неверный код Steam Guard',
 		TwoFactorCodeMismatch: 'неверный код Steam Guard',
-		LoggedInElsewhere: 'в этот аккаунт вошли в игре на другом устройстве — закройте там игру',
+		LoggedInElsewhere: 'на этом аккаунте запущена игра на другом устройстве — закройте её и войдите снова',
 		LogonSessionReplaced: 'сессию заменил вход с другого устройства',
 		AccessDenied: 'доступ запрещён — войдите заново (логин и пароль или QR-код)',
 		Expired: 'сохранённый вход устарел — войдите заново',

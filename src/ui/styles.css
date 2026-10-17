@@ -1262,3 +1262,21 @@ th.sortable:hover { color: var(--text); }
 th.sortable.on { color: var(--accent); }
 .sort-ar { font-style: normal; margin-left: 4px; font-size: 10px; opacity: .5; }
 th.sortable.on .sort-ar { opacity: 1; }
+/* крестик «убрать из корзины»: на карточке в корзине (левый верхний угол) и у ожидающей позиции оформления */
+.cart-x { position: absolute; top: 8px; left: 8px; width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--line-2); background: rgba(15, 17, 21, .75);
+	color: var(--muted); font-size: 17px; line-height: 1; display: none; place-items: center; cursor: pointer; z-index: 1; padding: 0; }
+.cart-x:hover { color: var(--bad); border-color: var(--bad); }
+.store-card.in-cart .cart-x { display: grid; }
+.co-line { position: relative; }
+.co-x { display: grid; top: 50%; left: auto; right: 8px; transform: translateY(-50%); }
+/* полоса загрузки трейдов (принятие обмена, «принять подарки сейчас») */
+.tprog { margin: 0 0 12px; padding: 10px 14px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); }
+.tprog.hidden { display: none; }
+.tprog.inline { margin: 0; width: 100%; }
+.tprog-t { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+.tprog-t b { color: var(--text); font-variant-numeric: tabular-nums; }
+.tprog-bar { position: relative; height: 6px; border-radius: 99px; background: var(--panel-2); overflow: hidden; }
+.tprog-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; background: var(--accent); transition: width .3s ease; }
+.tprog-bar.ind i { width: 35%; animation: tprogRun 1.1s ease-in-out infinite; }
+@keyframes tprogRun { from { left: -35%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .tprog-bar.ind i { animation-duration: 3s; } }
