@@ -53,7 +53,7 @@ class GuardSession {
 }
 // Те же HTTP-помощники, что у основной сессии (прокси, cookies, sessionid).
 const { CasketSession } = require('./session');
-for (const m of ['agent', 'webRequest', 'webRequestRaw', 'sessionId']) GuardSession.prototype[m] = CasketSession.prototype[m];
+for (const m of ['agent', 'webRequest', '_webRequestOnce', 'refreshWebSession', 'webRequestRaw', 'sessionId']) GuardSession.prototype[m] = CasketSession.prototype[m];
 
 class Guard {
 	constructor(mgr) {

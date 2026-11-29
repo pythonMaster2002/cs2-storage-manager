@@ -1375,13 +1375,30 @@ $('modeSwitch').addEventListener('click', async e => {
 });
 $('search').addEventListener('input', e => { ui.search = e.target.value; renderItems(); });
 $('onlyCases').addEventListener('click', () => { ui.onlyCases = !ui.onlyCases; $('onlyCases').classList.toggle('on', ui.onlyCases); renderItems(); });
-$('selectAll').addEventListener('click', () => { for (const i of visibleItems()) if (i.available) ui.picks[i.name] = i.available; renderItems(); });
+// Сколько ещё влезет: при «положить» — свободно в ящике, при «вынуть» — свободно в инвентаре
+function freeRoom() {
+	const c = currentCasket(); if (!c) return 0;
+	return Math.max(0, ui.op === 'store' ? c.capacity - c.count : ui.state.inventoryLimit - ui.state.inventoryCount);
+}
+// «Выбрать все» набирает предметы по порядку списка и останавливается, когда место кончилось
+$('selectAll').addEventListener('click', () => {
+	let room = freeRoom() - selectedTotal();
+	for (const i of visibleItems()) {
+		if (room <= 0) break;
+		const cur = ui.picks[i.name] || 0;
+		const add = Math.min(i.available - cur, room);
+		if (add > 0) { ui.picks[i.name] = cur + add; room -= add; }
+	}
+	renderItems();
+});
 $('clearSel').addEventListener('click', () => { ui.picks = {}; renderItems(); });
 $('itemList').addEventListener('click', e => {
 	const st = e.target.closest('.stepper'); const step = e.target.dataset.step;
 	if (!st || !step) return;
 	const max = Number(st.dataset.max), name = st.dataset.name, cur = ui.picks[name] || 0;
-	setPick(name, step === 'all' ? (cur === max ? 0 : max) : cur + Number(step), max);
+	// «все» у строки — тоже не больше, чем влезает (с учётом уже выбранного в других строках)
+	const fit = Math.min(max, cur + Math.max(0, freeRoom() - selectedTotal()));
+	setPick(name, step === 'all' ? (cur >= fit ? 0 : fit) : cur + Number(step), max);
 	updateAction();
 });
 $('itemList').addEventListener('input', e => { const st = e.target.closest('.stepper'); if (!st) return; setPick(st.dataset.name, e.target.value, Number(st.dataset.max)); updateAction(); });
@@ -2657,17 +2674,21 @@ $('giftsNow').addEventListener('click', async () => {
 	const btn = $('giftsNow'); if (btn.disabled) return;
 	btn.disabled = true;
 	tradeProg(t('gifts_loading'));
-	let ok = 0, failed = 0;
+	let ok = 0, failed = 0, firstError = '';
 	try {
 		const offers = await apiGet('/api/trades');
 		const gifts = offers.filter(o => isGift(o) && o.state === 'active' && !o.escrowEnd);
 		for (let i = 0; i < gifts.length; i++) {
 			tradeProg(t('gifts_accepting'), i, gifts.length);
+			if (i) await new Promise(r => setTimeout(r, 2000));   // Steam режет десятки принятий подряд
 			try { await apiPost('/api/trades/action', { id: gifts[i].id, action: 'accept', partner: gifts[i].partner }); ok++; }
-			catch (e) { failed++; }
+			catch (e) {
+				failed++; firstError = firstError || e.message;
+				if (/частоту|\((15|20|25)\)/.test(e.message)) { failed += gifts.length - i - 1; break; }
+			}
 		}
 		if (gifts.length) { tradeProg(t('gifts_accepting'), gifts.length, gifts.length); await new Promise(r => setTimeout(r, 400)); }
-		toast(t('gift_accepted', { n: ok }) + (failed ? ' · ' + t('gifts_failed', { n: failed }) : ''), failed && !ok ? 'bad' : 'good');
+		toast(t('gift_accepted', { n: ok }) + (failed ? ' · ' + t('gifts_failed', { n: failed }) + (firstError ? ': ' + firstError : '') : ''), failed && !ok ? 'bad' : 'good');
 		loadTrades();
 	} catch (e) { toast(e.message, 'bad'); }
 	finally { tradeProgHide(); btn.disabled = false; }

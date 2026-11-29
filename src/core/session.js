@@ -272,7 +272,7 @@ class CasketSession extends EventEmitter {
 			this._trackSO(user);
 			const remembered = this.remember || mode === 'saved';
 			user.on('refreshToken', t => { if (remembered) this.accounts.save(login, { secret: { refreshToken: t } }); });
-			user.on('webSession', (sid, cookies) => { this.webCookies = cookies; });
+			user.on('webSession', (sid, cookies) => { this.webCookies = cookies; this._webAt = Date.now(); });
 			user.on('disconnected', (eresult, msg) => {
 				if (this.status === 'online') { this.status = 'offline'; this.error = `Steam отключил сессию: ${msg || eresult}`; }
 			});
@@ -470,6 +470,7 @@ class CasketSession extends EventEmitter {
 		this.identitySecret = null;
 		this.profile = null;
 		this._protected = null;
+		this._seenAt = null;
 	}
 
 	ensureOnline() {
@@ -503,7 +504,35 @@ class CasketSession extends EventEmitter {
 		});
 	}
 
-	webRequest(method, url, form, extraHeaders) {
+	// Веб-cookies Steam выдаёт при входе и через сутки-другую они протухают (или Steam их отзывает) —
+	// тогда трейды, защита трейда, маркет отвечают 401/403 или редиректом на вход. Просим новые у CM (webLogOn).
+	refreshWebSession(reason) {
+		if (!this.user || typeof this.user.webLogOn !== 'function' || this.status !== 'online') return Promise.resolve(false);
+		if (this._webRefresh) return this._webRefresh;
+		this.emit('log', `обновляем веб-сессию Steam (${reason})`);
+		this._webRefresh = new Promise(resolve => {
+			const done = ok => { clearTimeout(timer); this.user.removeListener('webSession', onWeb); this._webRefresh = null; if (ok) this._webAt = Date.now(); resolve(ok); };
+			const onWeb = () => done(true);
+			const timer = setTimeout(() => done(false), 20000);
+			this.user.once('webSession', onWeb);
+			try { this.user.webLogOn(); } catch (e) { done(false); }
+		});
+		return this._webRefresh;
+	}
+
+	async webRequest(method, url, form, extraHeaders) {
+		// раз в 6 часов — профилактически, не дожидаясь отказа
+		if (this.user && this._webAt && Date.now() - this._webAt > 6 * 3600e3) await this.refreshWebSession('плановое');
+		const res = await this._webRequestOnce(method, url, form, extraHeaders);
+		const toLogin = res.status >= 300 && res.status < 400 && /\/login/.test(res.location || '');
+		if ((res.status === 401 || res.status === 403 || toLogin) && await this.refreshWebSession(`Steam ответил HTTP ${res.status}`)) {
+			if (form && form.sessionid) form = { ...form, sessionid: this.sessionId() };   // sessionid меняется вместе с cookies
+			return this._webRequestOnce(method, url, form, extraHeaders);
+		}
+		return res;
+	}
+
+	_webRequestOnce(method, url, form, extraHeaders) {
 		const https = require('https');
 		const body = form ? new URLSearchParams(form).toString() : null;
 		const headers = { Cookie: (this.webCookies || []).join('; '), 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36', ...(extraHeaders || {}) };
@@ -512,7 +541,7 @@ class CasketSession extends EventEmitter {
 			const req = https.request(url, { method, agent: this.agent(), headers }, res => {
 				let data = '';
 				res.on('data', c => data += c);
-				res.on('end', () => resolve({ status: res.statusCode, body: data }));
+				res.on('end', () => resolve({ status: res.statusCode, body: data, location: res.headers.location || '' }));
 			});
 			req.on('error', reject);
 			req.setTimeout(30000, () => req.destroy(new Error('таймаут запроса к Steam')));
@@ -535,9 +564,19 @@ class CasketSession extends EventEmitter {
 	// Trade-protected items (7 days after a trade) live in inventory context 16; the GC
 	// silently ignores storing them. Map: item id -> "protected until" text.
 	async protectedItems() {
-		if (this._protected && Date.now() - this._protected.ts < 5 * 60000) return this._protected.map;
+		const prev = this._protected;
+		// Когда GC впервые увидел предмет: пришедшие по трейду кейсы появляются в веб-инвентаре (контекст 16)
+		// с задержкой, и без перепроверки показывались как «можно положить», хотя GC их в ящик не кладёт.
+		const seen = this._seenAt || (this._seenAt = new Map());
+		const now = Date.now();
+		for (const i of this.csgo.inventory) if (!seen.has(String(i.id))) seen.set(String(i.id), prev ? now : 0);
+		if (prev && now - prev.ts < 5 * 60000) {
+			// новые незащищённые предметы младше 3 минут — перепроверяем контекст 16, но не чаще раза в 15 с
+			const fresh = this.csgo.inventory.some(i => !i.casket_id && !prev.map.has(String(i.id)) && now - (seen.get(String(i.id)) || 0) < 3 * 60000);
+			if (!fresh || now - prev.ts < 15000) return prev.map;
+		}
 		const map = new Map();
-		if (!this.webCookies) return map;
+		if (!this.webCookies) return prev ? prev.map : map;
 		try {
 			const assets = [], descr = new Map();
 			let start = null, ok = false;
@@ -574,8 +613,10 @@ class CasketSession extends EventEmitter {
 				this._protected = { ts: Date.now(), map, total: assets.length };
 				if (assets.length) this.emit('log', `защита трейда: ${assets.length} шт (сопоставлено ${map.size})`);
 			}
+			else if (prev) return prev.map;
 		} catch (e) {
 			this.emit('log', `не удалось проверить защиту трейда: ${e.message}`);
+			if (prev) return prev.map;   // Steam не ответил — лучше старые данные, чем «всё можно положить»
 		}
 		return map;
 	}

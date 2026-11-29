@@ -88,6 +88,21 @@ async function tradeOffers(session, { activeOnly = true } = {}) {
 	return offers;
 }
 
+// Steam пишет причину отказа только кодом EResult в скобках: «…Please try again later. (25)» — расшифровываем.
+const ACCEPT_HINT = {
+	11: 'трейд уже не активен (принят, отменён или изменён)',
+	15: 'Steam не разрешает обмен этому аккаунту или партнёру (ограничение, нет Steam Guard)',
+	16: 'Steam не ответил вовремя — трейд мог всё же пройти, обновите список',
+	20: 'сервис обменов Steam временно недоступен',
+	25: 'инвентарь CS2 полон (лимит 1000 предметов, включая кейсы под защитой трейда) или слишком много обменов подряд',
+	26: 'предметов из трейда у партнёра уже нет',
+	28: 'трейд уже принят',
+};
+function acceptError(str) {
+	const m = String(str).match(/\((\d+)\)\s*$/);
+	return m && ACCEPT_HINT[m[1]] ? `${ACCEPT_HINT[m[1]]} — Steam: ${str}` : str;
+}
+
 async function offerAction(session, offerId, action, partner) {
 	requireWeb(session);
 	const id = String(offerId).replace(/\D/g, '');
@@ -95,7 +110,7 @@ async function offerAction(session, offerId, action, partner) {
 	if (action === 'accept') {
 		const res = await getJson(session, `${COMMUNITY}/tradeoffer/${id}/accept`,
 			{ sessionid: session.sessionId(), serverid: 1, tradeofferid: id, partner: String(partner), captcha: '' }, referer);
-		if (res.strError) throw new Error(res.strError);
+		if (res.strError) throw new Error(acceptError(res.strError));
 		if (res.needs_mobile_confirmation || res.needs_email_confirmation) {
 			if (res.needs_mobile_confirmation && session.identitySecret) {
 				await confirmObject(session, id);
@@ -118,9 +133,17 @@ async function autoAcceptGifts(session) {
 	const offers = await tradeOffers(session, { activeOnly: true });
 	const gifts = offers.filter(o => o.incoming && o.state === 'active' && !o.give.length && o.receive.length && !o.escrowEnd);
 	const accepted = [];
+	accepted.errors = [];
+	// По одному с паузой: десятки принятий подряд (склад, на который шлёт ферма) Steam режет отказами,
+	// а повтор каждую минуту без паузы держал аккаунт под ограничением.
 	for (const o of gifts) {
+		if (accepted.length || accepted.errors.length) await new Promise(r => setTimeout(r, 2000));
 		try { await offerAction(session, o.id, 'accept', o.partner); accepted.push(o); }
-		catch (e) { session.emit('log', `автоприём подарка ${o.id}: ${e.message}`); }
+		catch (e) {
+			session.emit('log', `автоприём подарка ${o.id}: ${e.message}`);
+			accepted.errors.push(e.message);
+			if (/частоту|\((15|20|25)\)/.test(e.message)) break;   // дальше будет то же самое — ждём следующего раза
+		}
 	}
 	return accepted;
 }

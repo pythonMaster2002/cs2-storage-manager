@@ -88,17 +88,21 @@ class Manager {
 	startGiftWatcher() {
 		const community = require('./core/community');
 		const tick = async () => {
-			if (!this.settings().autoAcceptGifts) return;
-			for (const s of this.sessions.values()) {
-				if (s.status !== 'online' || !s.webCookies) continue;
-				try {
-					const got = await community.autoAcceptGifts(s);
-					for (const o of got) {
-						this.log(`${s.login}: принят подарок от ${o.partnerName || o.partner} (${o.receive.length} шт)`);
-						this.history({ login: s.login, action: 'gift', offer: o.id, items: o.receive.length });
-					}
-				} catch (e) { /* следующая попытка через минуту */ }
-			}
+			if (!this.settings().autoAcceptGifts || this._giftsBusy) return;
+			this._giftsBusy = true;   // пачка с паузами может идти дольше минуты — не запускаем вторую поверх
+			try {
+				for (const s of this.sessions.values()) {
+					if (s.status !== 'online' || !s.webCookies) continue;
+					try {
+						const got = await community.autoAcceptGifts(s);
+						for (const o of got) {
+							this.log(`${s.login}: принят подарок от ${o.partnerName || o.partner} (${o.receive.length} шт)`);
+							this.history({ login: s.login, action: 'gift', offer: o.id, items: o.receive.length });
+						}
+						if (got.errors.length) this.log(`${s.login}: не принято подарков ${got.errors.length} — ${got.errors[0]}`);
+					} catch (e) { this.log(`${s.login}: автоприём подарков — ${e.message}`); }
+				}
+			} finally { this._giftsBusy = false; }
 		};
 		setInterval(() => tick().catch(() => {}), 60000).unref();
 	}
@@ -701,7 +705,7 @@ function start({ dataDir, secretBox, exportDir }) {
 	}));
 	app.post('/api/trades/gifts', handle(async req => {
 		const got = await community.autoAcceptGifts(pick(req));
-		return { accepted: got.length };
+		return { accepted: got.length, failed: got.errors.length, error: got.errors[0] || null };
 	}));
 	app.get('/api/market', handle(req => community.myListings(pick(req))));
 	// Что можно продать: веб-инвентарь выбранной игры; для CS2 — плюс предметы в ящиках (вынимаются при продаже).

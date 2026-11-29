@@ -1,16 +1,14 @@
-## Caskit 1.1.2 — trade-ups and storage unit renaming fixed after the CS2 update
+## Caskit 1.1.3 — trades and trade protection on long sessions, smarter “Select all”
 
-**Download:** `Caskit-Setup-1.1.2.exe` (Windows, recommended), `Caskit-1.1.2-portable.exe` (no install), `.dmg` for macOS (arm64 = Apple Silicon, x64 = Intel), `.AppImage` / `.deb` for Linux.
+**Download:** `Caskit-Setup-1.1.3.exe` (Windows, recommended), `Caskit-1.1.3-portable.exe` (no install), `.dmg` for macOS (arm64 = Apple Silicon, x64 = Intel), `.AppImage` / `.deb` for Linux.
 
 **Fixed**
-- **Trade-up contracts and renaming storage units work again.** Since the CS2 update on October 8 the Game Coordinator ignores the old message format these actions used, so they silently did nothing; Caskit now sends them in the new format.
-- **Store purchases of 2+ items.** The CS2 store no longer accepts one order for several items, so each item is now bought as its own order. You confirm once per item (with the full total); if Steam's price changes along the way, Caskit stops and asks again.
-- **“A game is running on this account”.** Steam lets an account play in only one place (any game, not only CS2). Caskit now says so clearly, and for saved sign-ins offers **Sign in anyway**, which closes the other game session after a warning.
+- **Trades stopped being accepted after the app had been open for a while.** Steam's web sign-in expires after a day or so, and Caskit never renewed it, so accepting trades, the market and the trade-protection check started failing. Caskit now renews it automatically when Steam rejects a request (and every 6 hours anyway), then repeats the request.
+- **Trade-protected items were offered for storing.** Items that just arrived in a trade weren't in the cached trade-protection list, and if Steam didn't answer the check, everything was treated as movable. New items are now re-checked for a few minutes after they appear, and if Steam doesn't answer, Caskit keeps the last known list.
+- **“Select all” ignored the free space.** It now stops when the storage unit (or, when taking out, the inventory) is full; the per-item “all” button respects the free space too.
 
-**New**
-- Remove an item from the cart with the × on its card (or from the checkout before its turn).
-- A progress bar when accepting a trade and when accepting all gifts (N of M).
-- Clearer Russian/Ukrainian titles after a transfer.
+**Improved**
+- Gifts are accepted one by one with a short pause: Steam rejects dozens of accepts in a row. When Steam refuses, you now see why (for example, a full inventory) instead of just a count.
 
 **First launch:** the builds are not code-signed yet. Windows may show “Windows protected your PC” → **More info → Run anyway**. macOS: right-click the app → **Open**.
 
@@ -18,7 +16,7 @@
 
 ### По-русски
 
-- **Снова работают контракты и переименование ящиков.** После обновления CS2 от 8 октября игровой координатор перестал принимать старый формат этих команд, и они просто ничего не делали. Теперь Caskit отправляет их в новом формате.
-- **Покупка в магазине по 2+ штуки.** Магазин CS2 больше не принимает один заказ на несколько штук, поэтому каждая штука оформляется отдельным заказом. Подтверждение одно на позицию; если цена изменится — Caskit остановится и спросит снова.
-- **«На аккаунте запущена игра».** Steam разрешает играть только в одном месте (в любую игру, не только CS2). Теперь это понятно написано, а для сохранённых аккаунтов есть кнопка «Войти всё равно» (с предупреждением: та игра закроется).
-- Крестик «убрать из корзины», полоса загрузки при принятии трейдов и подарков, новые заголовки после перекладки.
+- **Трейды переставали приниматься, если приложение долго открыто.** Веб-вход Steam протухает примерно через сутки, а Caskit его не обновлял, поэтому отваливались приём трейдов, маркет и проверка защиты трейда. Теперь Caskit сам обновляет вход, когда Steam отказывает (и раз в 6 часов на всякий случай), и повторяет запрос.
+- **Кейсы под защитой трейда показывались как «можно положить».** Только что пришедшие по трейду предметы не попадали в кэш, а если Steam не отвечал, защищёнными не считалось ничего. Теперь новые предметы перепроверяются несколько минут, а при сбое используется прошлый список.
+- **«Выбрать все» не учитывал место.** Теперь выбор останавливается, когда ящик (или инвентарь при «вынуть») заполнен; кнопка «все» у предмета — тоже.
+- Подарки принимаются по одному с паузой (Steam режет десятки принятий подряд), а при отказе видно, почему — например, «инвентарь полон».
